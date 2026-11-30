@@ -4,6 +4,8 @@ reads fast and storage bounded."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from pipeline.config import Config
 from pipeline.spark.session import build_session
 
@@ -29,6 +31,8 @@ def main() -> None:
         return
     spark = build_session("maintenance", cfg, kafka=False)
     c = cfg.catalog
+    # procedure arguments must be literals, so the cutoff is computed here
+    cutoff = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
     for t in TABLES:
         if not spark.catalog.tableExists(f"{c}.{t}"):
             continue
@@ -36,8 +40,7 @@ def main() -> None:
             f"CALL {c}.system.rewrite_data_files(table => '{t}', options => map('min-input-files', '2'))"
         ).first()
         spark.sql(
-            f"CALL {c}.system.expire_snapshots(table => '{t}', older_than => now() - INTERVAL 1 HOURS, "
-            "retain_last => 10)"
+            f"CALL {c}.system.expire_snapshots(table => '{t}', older_than => TIMESTAMP '{cutoff}', retain_last => 10)"
         )
         spark.sql(f"CALL {c}.system.rewrite_manifests('{t}')")
         print(f"[maintenance] {t}: rewrote {files[0]} files into {files[1]}")
