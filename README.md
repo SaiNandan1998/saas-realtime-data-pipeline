@@ -5,9 +5,33 @@
 
 A production-style streaming pipeline for a fictional B2B SaaS company. It captures **every change in the operational Postgres database (CDC)** and a **high-volume product-usage event stream**. Both are processed with **Spark Structured Streaming** into an **Apache Iceberg** lakehouse (bronze → silver → gold) and published to a **Postgres warehouse**, with exactly-once results, late-data handling, a dead-letter queue, replay, data-quality reconciliation and monitoring.
 
-It's the data-engineering companion to [enterprise-data-ai-assistant](https://github.com/SaiNandan1998/enterprise-data-ai-assistant): this pipeline lands the data, and that project's AI assistant answers questions on top of it.
+It's the data-engineering half of a two-repo platform (below): the **Publish to Neon** workflow lands the live tables in the same warehouse the [AI assistant](https://nandan-data-ai-assistant.streamlit.app) queries.
 
 All data is synthetic.
+
+## Part of one data platform
+
+This repo is one half of an end-to-end platform I designed. The streaming pipeline lands data the moment it happens; the AI assistant turns it into answers a product owner can act on.
+
+```mermaid
+flowchart LR
+    APP[SaaS app<br/>Postgres OLTP] -->|CDC: Debezium| K[[Kafka / Redpanda]]
+    EV[Product events] --> K
+    K --> SP[Spark Structured Streaming<br/>dedup · late data · DLQ · SLA detection]
+    SP --> ICE[(Iceberg lakehouse<br/>bronze → silver → gold)]
+    SP --> RT[(Neon Postgres<br/>realtime.* · ops.*)]
+    DBT[dbt models] --> MARTS[(Neon Postgres<br/>marts.*)]
+    PDF[Policy PDFs] --> VEC[(pgvector)]
+    RT & MARTS & VEC --> AI[AI assistant<br/>Text-to-SQL + RAG<br/>guardrails · evals]
+    AI --> PO([Product owner:<br/>plain-English questions,<br/>answers with SQL, sources, data-trust status])
+```
+
+| Repo | Role |
+|---|---|
+| [saas-realtime-data-pipeline](https://github.com/SaiNandan1998/saas-realtime-data-pipeline) | **Data engineering:** CDC + event streaming → exactly-once lakehouse → warehouse, with reconciliation and monitoring |
+| [enterprise-data-ai-assistant](https://github.com/SaiNandan1998/enterprise-data-ai-assistant) | **Analytics engineering + AI:** dbt marts, semantic layer, hybrid RAG + Text-to-SQL over marts **and** the live tables ([live demo](https://nandan-data-ai-assistant.streamlit.app)) |
+
+Both use the same 50 customers, so a live SLA breach from the stream joins to the account name, segment and CSM in the marts, and the assistant answers with the matching credit policy.
 
 ---
 
