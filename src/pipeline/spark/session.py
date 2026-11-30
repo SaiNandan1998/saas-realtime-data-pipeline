@@ -27,6 +27,9 @@ def build_session(app: str, cfg: Config | None = None, kafka: bool = True, maste
             .config(f"spark.sql.catalog.{cfg.catalog}", "org.apache.iceberg.spark.SparkCatalog")
             .config(f"spark.sql.catalog.{cfg.catalog}.type", "hadoop")
             .config(f"spark.sql.catalog.{cfg.catalog}.warehouse", cfg.lakehouse_path)
+            # foreachBatch runs in a cloned session with its own catalog; caching would let a batch read a
+            # stale snapshot of a table it (or the previous batch) just merged into. Always read the latest.
+            .config(f"spark.sql.catalog.{cfg.catalog}.cache-enabled", "false")
         )
     if pkgs:
         b = b.config("spark.jars.packages", ",".join(pkgs))
