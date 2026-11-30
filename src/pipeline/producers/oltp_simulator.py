@@ -9,14 +9,14 @@ deletes of tickets opened by mistake.
 from __future__ import annotations
 
 import argparse
+import csv
 import random
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import psycopg
 
 PLANS = {"Starter": 25, "Growth": 60, "Enterprise": 110}
-SEG_PLAN = {"SMB": "Starter", "Mid-Market": "Growth", "Enterprise": "Enterprise"}
-SEG_SEATS = {"SMB": (3, 25), "Mid-Market": (25, 150), "Enterprise": (150, 600)}
 # first-response target (minutes) by plan and priority - used to make ~25% of responses breach
 TARGET = {
     "Enterprise": {"P1": 15, "P2": 60, "P3": 240, "P4": 480},
@@ -25,29 +25,43 @@ TARGET = {
 }
 
 
-def seed(con: psycopg.Connection, rng: random.Random, n_accounts: int = 50) -> None:
+SEED_CSV = Path(__file__).resolve().parents[3] / "oltp" / "seed_accounts.csv"
+
+
+def load_seed_accounts(path: Path = SEED_CSV) -> list[dict]:
+    """The same customers as the analytics warehouse (exported from enterprise-data-ai-assistant),
+    so streamed usage, tickets and SLA breaches join to account names, segments and CSMs there."""
+    with Path(path).open() as f:
+        return list(csv.DictReader(f))
+
+
+def seed(con: psycopg.Connection, rng: random.Random) -> None:
     now = datetime.now(UTC)
     with con.cursor() as cur:
         cur.execute("SELECT count(*) FROM app.accounts")
         if cur.fetchone()[0]:
             return
-        for i in range(1, n_accounts + 1):
-            seg = rng.choices(["SMB", "Mid-Market", "Enterprise"], [0.5, 0.3, 0.2])[0]
-            acct = f"ACC-{i:04d}"
+        for i, a in enumerate(load_seed_accounts(), start=1):
             cur.execute(
                 "INSERT INTO app.accounts VALUES (%s, %s, %s, %s, %s)",
                 (
-                    acct,
-                    f"Customer {i:04d}",
-                    seg,
-                    rng.choice(["NA", "EMEA", "APAC", "LATAM"]),
+                    a["account_id"],
+                    a["account_name"],
+                    a["segment"],
+                    a["region"],
                     now - timedelta(days=rng.randint(60, 700)),
                 ),
             )
-            plan, seats = SEG_PLAN[seg], rng.randint(*SEG_SEATS[seg])
             cur.execute(
                 "INSERT INTO app.subscriptions VALUES (%s, %s, %s, %s, %s, 'active', %s, now())",
-                (f"SUB-{i:04d}", acct, plan, seats, seats * PLANS[plan], now - timedelta(days=rng.randint(30, 600))),
+                (
+                    f"SUB-{i:04d}",
+                    a["account_id"],
+                    a["plan_name"],
+                    int(a["seats"]),
+                    a["mrr"],
+                    now - timedelta(days=rng.randint(30, 600)),
+                ),
             )
     con.commit()
 

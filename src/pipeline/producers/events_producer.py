@@ -10,6 +10,7 @@ A manifest of exactly what was sent is written so the pipeline's output can be r
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import random
 import uuid
@@ -22,8 +23,15 @@ FEATURES = ["dashboards", "alerts", "workflows", "exports", "api", "ai_insights"
 NAMESPACE = uuid.UUID("6f1c2a1e-0000-4000-8000-00000000a11c")
 
 
+SEED_CSV = Path(__file__).resolve().parents[3] / "oltp" / "seed_accounts.csv"
+
+
 def account_ids(n: int = 50) -> list[str]:
-    return [f"ACC-{i:04d}" for i in range(1, n + 1)]
+    """Account ids shared with the OLTP seed and the analytics warehouse."""
+    if SEED_CSV.exists():
+        with SEED_CSV.open() as f:
+            return [r["account_id"] for r in csv.DictReader(f)][:n]
+    return [f"ACC-{i:05d}" for i in range(1, n + 1)]
 
 
 @dataclass

@@ -1,0 +1,22 @@
+name: Publish to Neon warehouse
+
+# Runs the full pipeline (same proof as the e2e CI job) but lands the realtime.* and ops.* tables in the
+# shared Neon warehouse, next to the dbt marts used by the Enterprise Data & AI Assistant.
+# Secret: NEON_DATABASE_URL (etl_admin connection string).
+on:
+  workflow_dispatch:
+
+concurrency: publish-neon
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WAREHOUSE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      RESET_WAREHOUSE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check secret
+        run: test -n "$WAREHOUSE_URL" || { echo "Add the NEON_DATABASE_URL repository secret"; exit 1; }
+      - run: ./scripts/e2e.sh

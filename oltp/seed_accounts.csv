@@ -1,0 +1,51 @@
+account_id,account_name,segment,region,plan_name,seats,mrr
+ACC-00002,Harbor Systems 79,Mid-Market,EMEA,Enterprise,106,11660.00
+ACC-00003,Summit Dynamics,Mid-Market,LATAM,Enterprise,182,20020.00
+ACC-00005,Harbor Retail,Mid-Market,NA,Growth,145,8700.00
+ACC-00006,Harbor Logistics,Enterprise,LATAM,Enterprise,630,69300.00
+ACC-00007,Atlas Systems,SMB,LATAM,Growth,29,1740.00
+ACC-00009,Cedar Analytics,Mid-Market,LATAM,Starter,105,2625.00
+ACC-00010,Bright Health,Mid-Market,NA,Enterprise,148,16280.00
+ACC-00011,Silver Systems,Enterprise,EMEA,Enterprise,218,23980.00
+ACC-00012,Atlas Media,SMB,NA,Starter,4,100.00
+ACC-00013,Apex Health,SMB,EMEA,Starter,25,625.00
+ACC-00014,Harbor Analytics,Enterprise,LATAM,Enterprise,864,95040.00
+ACC-00015,Cedar Logistics,SMB,EMEA,Starter,24,600.00
+ACC-00016,Apex Dynamics,Enterprise,LATAM,Enterprise,738,81180.00
+ACC-00017,Blue Dynamics,SMB,NA,Starter,23,575.00
+ACC-00018,Blue Health,SMB,EMEA,Starter,8,200.00
+ACC-00020,North Health,SMB,EMEA,Starter,22,550.00
+ACC-00021,Apex Capital,SMB,EMEA,Starter,16,400.00
+ACC-00022,North Analytics,SMB,NA,Starter,13,325.00
+ACC-00023,Nova Capital,Mid-Market,NA,Growth,70,4200.00
+ACC-00024,North Works,Mid-Market,LATAM,Growth,61,3660.00
+ACC-00025,Iron Dynamics,Mid-Market,APAC,Growth,125,7500.00
+ACC-00026,Summit Works,SMB,LATAM,Starter,3,75.00
+ACC-00028,Iron Works,Enterprise,LATAM,Enterprise,207,22770.00
+ACC-00029,Harbor Retail 61,Mid-Market,LATAM,Growth,133,7980.00
+ACC-00031,Iron Media,SMB,NA,Starter,11,275.00
+ACC-00032,Silver Systems 92,SMB,NA,Starter,8,200.00
+ACC-00033,Bright Labs,Enterprise,EMEA,Enterprise,594,65340.00
+ACC-00034,Harbor Logistics 5,Enterprise,EMEA,Enterprise,670,73700.00
+ACC-00035,North Dynamics,Enterprise,EMEA,Enterprise,803,88330.00
+ACC-00036,Iron Retail,Enterprise,LATAM,Growth,256,15360.00
+ACC-00037,Blue Labs,Mid-Market,NA,Growth,73,4380.00
+ACC-00039,Summit Works 58,Mid-Market,NA,Growth,76,4560.00
+ACC-00040,Quantum Dynamics,SMB,NA,Growth,3,180.00
+ACC-00042,Cedar Analytics 35,Mid-Market,EMEA,Growth,84,5040.00
+ACC-00043,Blue Dynamics 15,SMB,EMEA,Starter,15,375.00
+ACC-00045,North Capital,Mid-Market,EMEA,Enterprise,71,7810.00
+ACC-00046,Iron Labs 35,Enterprise,NA,Enterprise,520,57200.00
+ACC-00047,North Media,Enterprise,APAC,Enterprise,612,67320.00
+ACC-00048,Cedar Analytics 56,Enterprise,APAC,Enterprise,465,51150.00
+ACC-00049,Nova Labs,Mid-Market,EMEA,Growth,90,5400.00
+ACC-00050,Bright Works,Mid-Market,NA,Growth,117,7020.00
+ACC-00052,Blue Labs 19,SMB,LATAM,Starter,16,400.00
+ACC-00054,Bright Works 19,Enterprise,LATAM,Growth,707,42420.00
+ACC-00055,Atlas Works,SMB,LATAM,Starter,23,575.00
+ACC-00056,Summit Health,SMB,NA,Growth,5,300.00
+ACC-00057,Silver Labs,SMB,NA,Starter,23,575.00
+ACC-00058,Iron Media 2,SMB,LATAM,Starter,14,350.00
+ACC-00059,North Capital 43,Enterprise,NA,Enterprise,728,80080.00
+ACC-00062,Atlas Capital,SMB,EMEA,Enterprise,30,3300.00
+ACC-00067,Summit Systems,Enterprise,LATAM,Enterprise,601,66110.00
