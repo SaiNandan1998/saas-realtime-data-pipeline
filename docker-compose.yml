@@ -1,0 +1,106 @@
+# Real-time SaaS data platform, all local:   make up   (see Makefile / README)
+x-pipeline-env: &pipeline-env
+  KAFKA_BOOTSTRAP: redpanda:9092
+  OLTP_URL: postgresql://postgres:postgres@postgres:5432/saas
+  WAREHOUSE_URL: ${WAREHOUSE_URL:-postgresql://postgres:postgres@postgres:5432/warehouse}
+  TABLE_FORMAT: iceberg
+  LAKEHOUSE_PATH: /data/lakehouse
+  CHECKPOINT_PATH: /data/checkpoints
+  TRIGGER_INTERVAL: 10 seconds
+
+services:
+  postgres:
+    image: postgres:16
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=4", "-c", "max_wal_senders=4"]
+    environment: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: saas}
+    volumes: ["./oltp:/docker-entrypoint-initdb.d:ro"]
+    ports: ["5432:5432"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres", "-d", "saas"], interval: 5s, retries: 20}
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda start --mode dev-container --smp 1 --memory 1G --overprovisioned
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+    ports: ["19092:19092", "9644:9644"]
+    healthcheck: {test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"], interval: 5s, retries: 30}
+
+  topics:  # one-shot: create the event topics with 3 partitions (keyed by account_id)
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    depends_on: {redpanda: {condition: service_healthy}}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        rpk -X brokers=redpanda:9092 topic create app.product_events app.product_events.dlq alerts.sla_breach
+        -p 3 -r 1 || true
+
+  console:
+    image: docker.redpanda.com/redpandadata/console:v2.7.2
+    environment: {KAFKA_BROKERS: redpanda:9092, KAFKACONNECT_ENABLED: "true", KAFKACONNECT_CLUSTERS_0_NAME: debezium,
+                  KAFKACONNECT_CLUSTERS_0_URL: "http://connect:8083"}
+    ports: ["8080:8080"]
+    depends_on: {redpanda: {condition: service_healthy}}
+    profiles: ["ui"]
+
+  connect:
+    image: quay.io/debezium/connect:2.7.3.Final
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:9092
+      GROUP_ID: debezium
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+    ports: ["8083:8083"]
+    depends_on:
+      redpanda: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  spark:  # the streaming application (3 queries); checkpoints + Iceberg tables live on the shared volume
+    build: {context: ., dockerfile: docker/spark/Dockerfile}
+    image: saas-pipeline:latest
+    environment: *pipeline-env
+    volumes: ["lake:/data"]
+    ports: ["4040:4040"]
+    depends_on:
+      topics: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    restart: on-failure
+
+  tools:  # run producers / batch jobs:  docker compose run --rm tools python -m pipeline....
+    image: saas-pipeline:latest
+    environment: *pipeline-env
+    volumes: ["lake:/data"]
+    depends_on: {postgres: {condition: service_healthy}}
+    profiles: ["tools"]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: {postgres: {condition: service_healthy}}
+
+  airflow:  # scheduler + UI for batch jobs (maintenance, data quality, replay):  --profile orchestration
+    build: {context: ., dockerfile: docker/airflow/Dockerfile}
+    environment:
+      <<: *pipeline-env
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /app/airflow/dags
+    command: ["airflow", "standalone"]
+    volumes: ["lake:/data", "./airflow/dags:/app/airflow/dags:ro"]
+    ports: ["8088:8080"]
+    depends_on: {postgres: {condition: service_healthy}}
+    profiles: ["orchestration"]
+
+volumes:
+  lake:

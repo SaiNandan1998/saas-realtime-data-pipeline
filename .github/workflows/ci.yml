@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: lint + unit + local end-to-end (Spark)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: warehouse_test}
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      TEST_WAREHOUSE_URL: postgresql://postgres:postgres@localhost:5432/warehouse_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+
+  airflow-dags:
+    name: Airflow DAGs import cleanly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: |
+          pip install "apache-airflow==2.10.3" --constraint \
+            "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt"
+      - run: |
+          python - <<'PY'
+          from airflow.models import DagBag
+          bag = DagBag(dag_folder="airflow/dags", include_examples=False)
+          assert not bag.import_errors, bag.import_errors
+          assert {"lakehouse_maintenance", "data_quality", "replay_backfill"} <= set(bag.dag_ids), bag.dag_ids
+          print("DAGs:", sorted(bag.dag_ids))
+          PY
+
+  e2e:
+    name: end-to-end on the real stack (Debezium + Redpanda + Spark + Iceberg)
+    runs-on: ubuntu-latest
+    needs: unit
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/e2e.sh
+      - if: always()
+        run: docker compose logs --tail=300 > compose.log 2>&1 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: e2e-logs, path: compose.log}

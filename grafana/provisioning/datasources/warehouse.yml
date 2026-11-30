@@ -1,0 +1,11 @@
+apiVersion: 1
+datasources:
+  - name: Warehouse
+    uid: warehouse
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: postgres
+    database: warehouse
+    secureJsonData: {password: postgres}
+    jsonData: {sslmode: disable, postgresVersion: 1600, timescaledb: false}
+    isDefault: true
