@@ -61,18 +61,24 @@ services:
     depends_on: [redpanda-0]
 
   # one-shot: event, CDC, DLQ and alert topics; 3 partitions (keyed by account / primary key), 3 replicas,
-  # 7-day retention (must stay inside the erasure deadline). CDC topics are pre-created so Debezium never
-  # auto-creates one with the wrong replication while a broker is down.
+  # 7-day retention (must stay inside the erasure deadline). CDC topics and Kafka Connect's own internal
+  # topics (offsets, configs, status) are pre-created with 3 replicas, and the cluster default is 3, so
+  # nothing is ever auto-created with a single replica. (A single-replica _connect_offsets topic on the
+  # crashed broker stalls Debezium even though every data topic fails over: found by the broker drill.)
   topics:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
     depends_on: {redpanda-0: {condition: service_healthy}}
     entrypoint: ["/bin/bash", "-c"]
     command:
       - >-
-        rpk -X brokers=redpanda-0:9092,redpanda-1:9092,redpanda-2:9092 topic create
+        B=redpanda-0:9092,redpanda-1:9092,redpanda-2:9092;
+        rpk -X brokers=$$B cluster config set default_topic_replications 3;
+        rpk -X brokers=$$B topic create
         app.product_events app.product_events.dlq alerts.sla_breach oltp.dlq
         oltp.app.accounts oltp.app.subscriptions oltp.app.invoices oltp.app.support_tickets
-        -p 3 -r 3 -c retention.ms=604800000 || true
+        -p 3 -r 3 -c retention.ms=604800000 || true;
+        rpk -X brokers=$$B topic create _connect_configs -p 1 -r 3 -c cleanup.policy=compact || true;
+        rpk -X brokers=$$B topic create _connect_offsets _connect_status -p 3 -r 3 -c cleanup.policy=compact || true
 
   console:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
@@ -90,12 +96,13 @@ services:
       CONFIG_STORAGE_TOPIC: _connect_configs
       OFFSET_STORAGE_TOPIC: _connect_offsets
       STATUS_STORAGE_TOPIC: _connect_status
-      CONFIG_STORAGE_REPLICATION_FACTOR: 3  # Debezium's own offsets survive a broker loss too
-      OFFSET_STORAGE_REPLICATION_FACTOR: 3
-      STATUS_STORAGE_REPLICATION_FACTOR: 3
+      # Debezium's own offsets/configs/status must survive a broker loss too (topics pre-created above)
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 3
     ports: ["8083:8083"]
     depends_on:
-      redpanda-0: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}  # internal topics must exist with 3 replicas first
       postgres: {condition: service_healthy}
 
   spark:  # the streaming application (3 queries); checkpoints + Iceberg tables live on the shared volume

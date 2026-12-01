@@ -12,7 +12,16 @@ RPK="$DC exec -T redpanda-0 rpk"
 MANIFEST=/data/manifests/events_manifest.json
 LOCAL_WAREHOUSE=$([[ -z "${WAREHOUSE_URL:-}" ]] && echo true || echo false)
 step() { echo; echo "==================== $* ===================="; }
-trap 'echo "--- FAILED: recent logs ---"; $DC logs --tail=120 spark connect redpanda-0 redpanda-2 alert-receiver' ERR
+diagnose() {
+  echo "--- FAILED: diagnostics ---"
+  curl -s http://localhost:8083/connectors/saas-oltp/status || true; echo
+  $RPK cluster health || true
+  $RPK topic list || true
+  $RPK topic describe -p _connect_offsets oltp.app.support_tickets || true
+  $DC logs --tail=200 spark | grep -v "^\s*at " | tail -80 || true
+  $DC logs --tail=400 connect | grep -vE "redpanda-2|DisconnectException|FetchSessionHandler|^\s*at " | tail -80 || true
+}
+trap diagnose ERR
 
 wait_healthy() {  # all brokers up, nothing under-replicated or leaderless
   for _ in $(seq 1 60); do
@@ -29,12 +38,6 @@ $DC up topics
 $DC up -d connect grafana alert-receiver
 wait_healthy
 
-step "replication: every pipeline topic has 3 replicas"
-$RPK topic list
-for t in app.product_events app.product_events.dlq alerts.sla_breach oltp.dlq oltp.app.support_tickets oltp.app.subscriptions; do
-  r=$($RPK topic list | awk -v t="$t" '$1==t {print $3}')
-  [[ "$r" == "3" ]] || { echo "$t has replication factor '$r', expected 3"; exit 1; }
-done
 
 if [[ "${RESET_WAREHOUSE:-false}" == "true" ]]; then
   step "reset warehouse tables (fresh publish)"
@@ -43,6 +46,11 @@ fi
 
 step "register Debezium CDC connector"
 ./scripts/register_connector.sh
+
+step "replication: EVERY topic (data, DLQ, alerts, Kafka Connect internals) has 3 replicas"
+$RPK topic list
+bad=$($RPK topic list | awk 'NR>1 && $3!=3 {print $1" ("$3")"}')
+[[ -z "$bad" ]] || { echo "topics without 3 replicas: $bad"; exit 1; }
 
 step "start streaming application"
 $DC up -d spark
