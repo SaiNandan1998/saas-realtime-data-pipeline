@@ -2,8 +2,10 @@
 
   1. events  (foreachBatch)  app.product_events -> bronze -> silver/DLQ -> gold usage windows -> warehouse
   2. event_rate_1min         app.product_events -> stateful windowed count with a 10-minute watermark
-                             (classic low-latency aggregation; events later than the watermark are dropped
-                             here, while query 1 still corrects their windows exactly)
+                             (classic low-latency aggregation; once a window is finalized, events that arrive
+                             later for it are dropped here, while query 1 still corrects their windows exactly.
+                             Spark guarantees not to drop data newer than the watermark; older data is
+                             dropped only after its window state has been evicted)
   3. cdc     (foreachBatch)  oltp.app.* Debezium topics -> bronze change log -> silver current state
                              -> SLA breaches (+ alert events) -> warehouse
 

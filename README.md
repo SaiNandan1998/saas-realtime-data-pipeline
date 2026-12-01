@@ -143,7 +143,7 @@ src/pipeline/
 └── ops/         warehouse.py (idempotent upserts, ops tables)
 oltp/            source schema + publication          docker/   Spark, Airflow images, Debezium config
 airflow/dags/    maintenance · data quality · replay  grafana/  datasource + dashboard
-tests/           transforms, local end-to-end          scripts/  e2e.sh, register_connector.sh
+tests/           transforms, edge cases, local e2e     scripts/  e2e.sh, register_connector.sh
 ```
 
 ## Design decisions
@@ -152,7 +152,33 @@ tests/           transforms, local end-to-end          scripts/  e2e.sh, registe
 - **Bronze is immutable and keyed by Kafka coordinates.** Any downstream table can be rebuilt from it, and replays are provably idempotent.
 - **LSN-guarded upserts.** Debezium keys messages by primary key, so order per key is preserved within a partition. The LSN guard also protects against replays and manual re-ingestion.
 - **Small gold tables are replaced atomically** (SLA breaches), which handles deletes and plan changes without tracking tombstones; larger tables are merged incrementally.
-- **Redpanda instead of Apache Kafka** for a light single-container broker. It speaks the Kafka protocol, so the code is unchanged against MSK, Confluent or Kinesis-compatible setups.
+- **Redpanda instead of Apache Kafka** for a light single-container broker. It speaks the Kafka protocol, so the same code runs unchanged against Apache Kafka, Amazon MSK or Confluent Cloud.
+- **Postgres (Neon) as the serving warehouse instead of Snowflake or Databricks SQL.** The gold output is small and is read by an AI assistant that needs low-latency point queries and pgvector. Snowflake would add cost and a second system for this volume. The lakehouse layer (Spark + Iceberg) is the part that maps directly to Databricks or Snowflake-on-Iceberg at scale.
+
+## Failure modes and how they are handled
+
+Each row is covered by an automated test (`tests/test_edge_cases.py`, `tests/test_pipeline_local.py`, `scripts/e2e.sh`).
+
+| Scenario | What happens | Proof |
+|---|---|---|
+| Duplicate delivery (producer retry, consumer re-read) | Bronze keeps every delivery; silver keeps each `event_id` once, even when the duplicate arrives batches later at a new offset | `test_duplicate_two_batches_later_at_new_offset_counted_once` |
+| Event hours late, far past the watermark | Its old window is recomputed in gold and the warehouse. The watermarked rate query drops it once that window is finalized (deliberate low-latency trade-off) | `test_very_late_event_corrects_gold_but_not_watermarked_rate` |
+| Crash after the lake write, before the warehouse write | Spark re-runs the uncommitted batch; every write is idempotent, so final numbers are exact | `test_crash_between_lake_and_warehouse_then_retry_is_exact` |
+| Older CDC change arrives after a newer one | LSN guard: older versions never overwrite newer ones; a late update can't bring back a deleted row | `test_cdc_stale_change_in_later_batch_and_no_resurrection` |
+| Bad deploy corrupts gold / warehouse | Rebuild from immutable bronze (`replay.py --since`); running it twice changes nothing | `test_backfill_rebuilds_wiped_gold_and_warehouse_from_bronze` |
+| Malformed or wrong-schema event | Routed to the DLQ with a reason; the stream keeps going | `test_parse_routes_bad_records_to_dlq_with_reason` |
+| Job restart | Resumes from checkpointed Kafka offsets; nothing reprocessed or lost | `test_restart_with_checkpoint_does_not_reprocess`, e2e step 7 |
+
+**Watermark nuance (found by testing):** Spark guarantees it will *keep* data newer than the watermark. An older row is dropped only once its window has been finalized and evicted from state, so a late row can still be counted if its window is open. This is why the exact numbers come from the MERGE path, not the watermarked query.
+
+## Known gaps (what I would add for production)
+
+- **Disaster recovery.** Local Docker runs one Redpanda broker (replication factor 1) and keeps the lakehouse and checkpoints on one volume. In production: replication factor 3 across AZs with `min.insync.replicas=2`; Iceberg on S3 with versioning and cross-region replication; checkpoints on S3; a REST/Glue catalog. The warehouse relies on Neon's point-in-time restore. Bronze in object storage is the recovery source: lose everything downstream and replay.
+- **Silent loss if Kafka retention expires before consumption.** The reader uses `failOnDataLoss=false` so local resets don't fail; production should set it to `true` and alert on consumer lag.
+- **Replication slot growth.** If Debezium is down, Postgres keeps WAL for the slot and its disk can fill. Production: `max_slot_wal_keep_size`, a slot-lag alert, and a Debezium heartbeat.
+- **CDC schema changes.** New source columns are ignored until added to `CDC_TABLES`; production would use a schema registry (Avro/Protobuf) with compatibility rules.
+- **Scale.** Each batch merges against the whole silver table and recomputes windows by account. At high volume: partition silver by event date and prune the MERGE to the dates a batch touches.
+- **Alerts are best-effort.** If the alert publish fails it is logged and skipped; the gold table stays the system of record. An outbox pattern would make alerts exactly-once.
 
 ## License
 
