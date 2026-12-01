@@ -135,3 +135,10 @@ def test_sla_target_expr_covers_all_combinations(spark):
         for r in df.select("plan", "prio", tr.sla_target_expr(F.col("plan"), F.col("prio")).alias("t")).collect()
     }
     assert got == SLA_TARGET_MINUTES
+
+
+def test_producer_can_send_only_malformed_messages_for_dlq_drills():
+    from pipeline.producers.events_producer import build_events
+
+    messages, manifest, valid = build_events(50, 404, datetime(2026, 11, 30, tzinfo=UTC), ["ACC-0001"], bad_rate=1.0)
+    assert valid == [] and manifest.malformed == 50 and len(messages) >= 50

@@ -105,7 +105,8 @@ def build_events(
     m.sent_messages = len(messages)
     m.unique_valid_events = len(valid)
     ts_sorted = sorted(e["event_ts"] for e in valid)
-    m.first_event_ts, m.last_event_ts = ts_sorted[0], ts_sorted[-1]
+    if ts_sorted:  # a DLQ drill can send only malformed messages
+        m.first_event_ts, m.last_event_ts = ts_sorted[0], ts_sorted[-1]
     return messages, m, valid
 
 
