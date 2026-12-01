@@ -63,7 +63,7 @@ def read_stream(
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", cfg.kafka_bootstrap)
         .option("startingOffsets", cfg.starting_offsets)
-        .option("failOnDataLoss", "false")
+        .option("failOnDataLoss", cfg.fail_on_data_loss)
         .option("maxOffsetsPerTrigger", 20000)
     )
     r = r.option("subscribe", topic) if topic else r.option("subscribePattern", pattern)

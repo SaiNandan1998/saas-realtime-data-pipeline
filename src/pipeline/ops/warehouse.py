@@ -44,6 +44,23 @@ CREATE TABLE IF NOT EXISTS ops.stream_progress (
     query text, run_id text, batch_id bigint, num_input_rows bigint, input_rows_per_sec double precision,
     processed_rows_per_sec double precision, trigger_ms bigint, watermark text, event_ts timestamptz,
     PRIMARY KEY (run_id, batch_id));
+CREATE TABLE IF NOT EXISTS ops.pipeline_incidents (
+    incident_id text PRIMARY KEY, query text, batch_id bigint, stage text, error_class text, error_message text,
+    traceback text, occurred_at timestamptz DEFAULT now());
+CREATE TABLE IF NOT EXISTS ops.alerts (
+    alert_id text PRIMARY KEY, dedup_key text, severity text, source text, title text, details text,
+    suppressed boolean, created_at timestamptz DEFAULT now());
+CREATE INDEX IF NOT EXISTS alerts_dedup_idx ON ops.alerts (dedup_key, created_at);
+CREATE TABLE IF NOT EXISTS ops.dlq_records (
+    kafka_topic text, kafka_partition int, kafka_offset bigint, source text, table_name text, dlq_reason text,
+    ingest_ts timestamptz, status text DEFAULT 'open', recovered_at timestamptz,
+    PRIMARY KEY (kafka_topic, kafka_partition, kafka_offset));
+CREATE TABLE IF NOT EXISTS ops.schema_drift (
+    table_name text, column_name text, change text, first_seen timestamptz DEFAULT now(),
+    last_seen timestamptz DEFAULT now(), PRIMARY KEY (table_name, column_name, change));
+CREATE TABLE IF NOT EXISTS ops.erasure_log (
+    request_id text PRIMARY KEY, user_hash text, rows_bronze bigint, rows_silver bigint, rows_dlq bigint,
+    windows_recomputed bigint, windows_removed bigint, completed_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS ops.dq_results (
     run_id text, check_name text, passed boolean, observed text, expected text, checked_at timestamptz DEFAULT now(),
     PRIMARY KEY (run_id, check_name));
@@ -96,6 +113,25 @@ class Warehouse:
                 )
             con.commit()
         return len(rows)
+
+    def delete_keys(self, table: str, keys: Sequence[str], rows: Iterable[Sequence]) -> int:
+        rows = list(rows)
+        if not rows:
+            return 0
+        cond = " AND ".join(f"{k} = %s" for k in keys)
+        with self.connect() as con, con.cursor() as cur:
+            cur.executemany(f"DELETE FROM {table} WHERE {cond}", rows)
+            con.commit()
+        return len(rows)
+
+    def execute(self, sql: str, params: Sequence | None = None) -> None:
+        with self.connect() as con:
+            con.execute(sql, params)
+            con.commit()
+
+    def fetch(self, sql: str, params: Sequence | None = None) -> list[tuple]:
+        with self.connect() as con:
+            return con.execute(sql, params).fetchall()
 
     def log_batch(self, query: str, batch_id: int, **metrics) -> None:
         cols = ["query", "batch_id", *metrics]

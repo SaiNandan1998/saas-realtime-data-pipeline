@@ -15,6 +15,7 @@ class Config:
     kafka_bootstrap: str = field(default_factory=lambda: _env("KAFKA_BOOTSTRAP", "localhost:19092"))
     events_topic: str = field(default_factory=lambda: _env("EVENTS_TOPIC", "app.product_events"))
     dlq_topic: str = field(default_factory=lambda: _env("DLQ_TOPIC", "app.product_events.dlq"))
+    cdc_dlq_topic: str = field(default_factory=lambda: _env("CDC_DLQ_TOPIC", "oltp.dlq"))
     alerts_topic: str = field(default_factory=lambda: _env("ALERTS_TOPIC", "alerts.sla_breach"))
     cdc_prefix: str = field(default_factory=lambda: _env("CDC_TOPIC_PREFIX", "oltp.app"))
 
@@ -34,6 +35,17 @@ class Config:
     window: str = field(default_factory=lambda: _env("USAGE_WINDOW", "5 minutes"))
     trigger: str = field(default_factory=lambda: _env("TRIGGER_INTERVAL", "10 seconds"))
     starting_offsets: str = field(default_factory=lambda: _env("STARTING_OFFSETS", "earliest"))
+    # fail the query if Kafka deleted offsets we never read (retention ran out); local resets can set false
+    fail_on_data_loss: str = field(default_factory=lambda: _env("FAIL_ON_DATA_LOSS", "true"))
+
+    # governance: keyed hash for user ids (from a secrets manager in production) and retention windows
+    pii_hash_key: str = field(default_factory=lambda: _env("PII_HASH_KEY", "dev-only-not-a-secret"))
+    bronze_retention_days: int = field(default_factory=lambda: int(_env("BRONZE_RETENTION_DAYS", "30")))
+    dlq_retention_days: int = field(default_factory=lambda: int(_env("DLQ_RETENTION_DAYS", "30")))
+
+    # alerting: incidents are written to the warehouse and, if the warehouse is the thing that failed,
+    # to this local file; notifications go to SLACK_WEBHOOK_URL and/or ALERT_WEBHOOK_URL
+    incident_log_path: str = field(default_factory=lambda: _env("INCIDENT_LOG_PATH", "/tmp/pipeline_incidents.jsonl"))
 
 
 # First-response SLA targets in minutes (same SLA policy as the analytics project).

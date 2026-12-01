@@ -141,17 +141,19 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--bootstrap", default=None)
     ap.add_argument("--topic", default=None)
-    ap.add_argument("--manifest", default="/data/manifests/events_manifest.json")
+    ap.add_argument("--manifest", default="/data/manifests/events_manifest.json", help="'' to skip writing one")
+    ap.add_argument("--bad-rate", type=float, default=0.01, help="share of malformed messages (DLQ drills)")
     a = ap.parse_args()
 
     from pipeline.config import Config
 
     c = Config()
     base = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=30)
-    messages, manifest, _ = build_events(a.events, a.seed, base, account_ids())
+    messages, manifest, _ = build_events(a.events, a.seed, base, account_ids(), bad_rate=a.bad_rate)
     produce(a.bootstrap or c.kafka_bootstrap, a.topic or c.events_topic, messages)
-    Path(a.manifest).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.manifest).write_text(json.dumps(asdict(manifest), indent=2))
+    if a.manifest:
+        Path(a.manifest).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.manifest).write_text(json.dumps(asdict(manifest), indent=2))
     print(json.dumps(asdict(manifest)))
 
 

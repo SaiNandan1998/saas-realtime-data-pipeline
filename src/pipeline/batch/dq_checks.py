@@ -60,6 +60,12 @@ def lake_checks(spark, cfg: Config, manifest: dict | None) -> list[Check]:
         Check("silver_no_null_keys", nulls == 0, nulls, 0),
         Check("gold_total_equals_silver", gold == n, gold, n),
         Check("warehouse_total_equals_silver", wh_total == n, wh_total, n),
+        Check(  # governance: silver holds only the keyed hash, never the raw user id
+            "silver_has_no_raw_user_id",
+            "user_id" not in silver.columns and silver.where("length(user_hash) != 64").count() == 0,
+            "user_hash only" if "user_id" not in silver.columns else "user_id present",
+            "user_hash only",
+        ),
     ]
     if lake.exists("gold", "event_rate_1min"):
         rate = lake.read("gold", "event_rate_1min").agg({"events": "sum"}).first()[0] or 0
@@ -113,8 +119,23 @@ def cdc_checks(cfg: Config) -> list[Check]:
     return out
 
 
+def volume_checks(cfg: Config) -> list[Check]:
+    from pipeline.ops.anomaly import check_warehouse_volume
+    from pipeline.ops.warehouse import Warehouse
+
+    v = check_warehouse_volume(Warehouse(cfg.warehouse_url))
+    return [
+        Check(
+            "event_volume_within_normal_range",
+            not v.anomalous,
+            f"{v.current:.0f} events/5min ({v.reason}, z={v.score:.1f})",
+            f"near baseline {v.baseline:.0f}",
+        )
+    ]
+
+
 def run(spark, cfg: Config, manifest: dict | None) -> list[Check]:
-    return lake_checks(spark, cfg, manifest) + cdc_checks(cfg)
+    return lake_checks(spark, cfg, manifest) + cdc_checks(cfg) + volume_checks(cfg)
 
 
 def main() -> None:
@@ -149,6 +170,17 @@ def main() -> None:
     )
     for c in checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name:40s} observed={c.observed}  expected={c.expected}")
+    if failed:
+        from pipeline.ops.alerting import send_alert
+
+        send_alert(
+            f"Data quality failed: {len(failed)} of {len(checks)} checks",
+            "\n".join(f"{c.name}: observed={c.observed} expected={c.expected}" for c in failed),
+            severity="critical",
+            source="data_quality",
+            wh=wh,
+            dedup_key="dq:" + ",".join(sorted(c.name for c in failed)),
+        )
     sys.exit(1 if failed else 0)
 
 

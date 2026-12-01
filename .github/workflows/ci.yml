@@ -43,7 +43,8 @@ jobs:
           from airflow.models import DagBag
           bag = DagBag(dag_folder="airflow/dags", include_examples=False)
           assert not bag.import_errors, bag.import_errors
-          assert {"lakehouse_maintenance", "data_quality", "replay_backfill"} <= set(bag.dag_ids), bag.dag_ids
+          assert {"lakehouse_maintenance", "data_quality", "replay_backfill", "dlq_redrive", "right_to_be_forgotten"} <= set(bag.dag_ids), bag.dag_ids
+          assert all(d.default_args.get("on_failure_callback") for d in bag.dags.values()), "every DAG must alert on failure"
           print("DAGs:", sorted(bag.dag_ids))
           PY
 

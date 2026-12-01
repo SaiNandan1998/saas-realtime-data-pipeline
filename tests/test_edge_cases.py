@@ -70,6 +70,8 @@ def env(spark, tmp_path):
         CHECKPOINT_PATH=str(tmp_path / "ck"),
         WAREHOUSE_URL=WH,
         ALERTS_TOPIC="",
+        DLQ_TOPIC="",
+        CDC_DLQ_TOPIC="",
         USAGE_WINDOW="5 minutes",
         EVENT_WATERMARK="10 minutes",
     )

@@ -5,6 +5,8 @@ Kafka source columns used: key, value (binary), topic, partition, offset, timest
 
 from __future__ import annotations
 
+import os
+
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
@@ -12,6 +14,8 @@ from pyspark.sql import types as T
 from pipeline.config import SLA_TARGET_MINUTES
 
 EVENT_TYPES = ["login", "feature_used", "api_call", "export"]
+# bytes that aren't valid UTF-8 become U+FFFD when Kafka values are cast to string: corrupted, not parseable
+REPLACEMENT_CHAR = "\ufffd"
 
 EVENT_SCHEMA = T.StructType(
     [
@@ -91,19 +95,43 @@ def kafka_meta() -> list[Column]:
 
 def to_bronze(raw: DataFrame) -> DataFrame:
     """Raw, immutable copy of every record (the replay source of truth)."""
+    # decode (not cast): Spark's cast keeps invalid UTF-8 bytes as-is, so corrupted payloads could slip
+    # through with garbled values; decode turns them into U+FFFD, which validation sends to the DLQ
     return raw.select(
-        F.col("key").cast("string").alias("kafka_key"), F.col("value").cast("string").alias("payload"), *kafka_meta()
+        F.col("key").cast("string").alias("kafka_key"),
+        F.decode(F.col("value").cast("binary"), "UTF-8").alias("payload"),
+        *kafka_meta(),
     )
+
+
+# Truncated JSON is partially parsed by Spark (fields before the cut come back filled), which would
+# give a misleading DLQ reason; the corrupt-record column flags any payload that isn't valid JSON.
+CORRUPT_OPTS = {"mode": "PERMISSIVE", "columnNameOfCorruptRecord": "_corrupt_record"}
+
+
+def _with_corrupt(schema: T.StructType) -> T.StructType:
+    return T.StructType([*schema.fields, T.StructField("_corrupt_record", T.StringType())])
+
+
+# ------------------------------------------------------------------ governance
+def pseudonymize(col: Column, key: str | None = None) -> Column:
+    """Keyed SHA-256 of an identifier. Same input -> same hash (joins, distinct counts still work),
+    but the raw id can't be recovered without the key, which lives in a secrets manager."""
+    key = key if key is not None else os.getenv("PII_HASH_KEY", "dev-only-not-a-secret")
+    return F.when(col.isNull(), F.lit(None)).otherwise(F.sha2(F.concat(F.lit(key + "|"), col), 256))
 
 
 # ------------------------------------------------------------------ product events
-def parse_events(bronze: DataFrame) -> tuple[DataFrame, DataFrame]:
-    """Split bronze records into (valid events, dead-letter records with a reason)."""
-    p = bronze.withColumn("e", F.from_json("payload", EVENT_SCHEMA)).withColumn(
+def parse_events(bronze: DataFrame, pii_key: str | None = None) -> tuple[DataFrame, DataFrame]:
+    """Split bronze records into (valid events, dead-letter records with a reason).
+    Valid events leave bronze with user_id replaced by its keyed hash (user_hash)."""
+    p = bronze.withColumn("e", F.from_json("payload", _with_corrupt(EVENT_SCHEMA), CORRUPT_OPTS)).withColumn(
         "event_ts_parsed", F.col("e.event_ts").cast("timestamp")
     )
     reason = (
-        F.when(F.col("e").isNull() | F.col("e.event_id").isNull(), F.lit("unparseable_or_missing_event_id"))
+        F.when(F.col("payload").contains(REPLACEMENT_CHAR), F.lit("invalid_encoding"))
+        .when(F.col("e").isNull() | F.col("e._corrupt_record").isNotNull(), F.lit("unparseable_json"))
+        .when(F.col("e.event_id").isNull(), F.lit("missing_event_id"))
         .when(
             F.col("e.schema_version").isNull() | (F.col("e.schema_version") != 1), F.lit("unsupported_schema_version")
         )
@@ -115,7 +143,7 @@ def parse_events(bronze: DataFrame) -> tuple[DataFrame, DataFrame]:
     valid = p.where(F.col("dlq_reason").isNull()).select(
         "e.event_id",
         "e.account_id",
-        "e.user_id",
+        pseudonymize(F.col("e.user_id"), pii_key).alias("user_hash"),
         "e.event_type",
         "e.feature",
         F.col("event_ts_parsed").alias("event_ts"),
@@ -144,7 +172,7 @@ def usage_windows(events: DataFrame, window: str = "5 minutes") -> DataFrame:
         events.groupBy("account_id", F.window("event_ts", window).alias("w"))
         .agg(
             F.count("*").alias("events"),
-            F.countDistinct("user_id").alias("active_users"),
+            F.countDistinct("user_hash").alias("active_users"),
             F.sum(F.when(F.col("event_type") == "api_call", 1).otherwise(0)).alias("api_calls"),
             F.sum(F.when(F.col("event_type") == "login", 1).otherwise(0)).alias("logins"),
             F.sum(F.when(F.col("event_type") == "export", 1).otherwise(0)).alias("exports"),
@@ -179,10 +207,15 @@ def _row_struct(table: str) -> T.StructType:
     return T.StructType([T.StructField(n, t(k)) for n, k in CDC_TABLES[table]["fields"]])
 
 
-def parse_cdc(bronze: DataFrame, table: str) -> DataFrame:
-    """Debezium envelope -> one row per change with the row image, op, LSN and source timestamp.
-    Deletes take their values from `before`; `_is_deleted` marks them (soft delete downstream)."""
+CDC_OPS = ["c", "u", "d", "r"]
+
+
+def split_cdc(bronze: DataFrame, table: str) -> tuple[DataFrame, DataFrame]:
+    """Debezium envelope -> (one row per valid change, dead-letter records with a reason).
+    Deletes take their values from `before`; `_is_deleted` marks them (soft delete downstream).
+    A change without an LSN can't be ordered safely, so it is dead-lettered rather than guessed."""
     row = _row_struct(table)
+    key = CDC_TABLES[table]["key"]
     env = T.StructType(
         [
             T.StructField("before", row),
@@ -194,12 +227,32 @@ def parse_cdc(bronze: DataFrame, table: str) -> DataFrame:
             ),
         ]
     )
-    d = (
-        bronze.where(F.col("payload").isNotNull())
-        .withColumn("c", F.from_json("payload", env))
-        .where("c.op IS NOT NULL")
+    # null payloads are Kafka tombstones (compaction markers), not errors
+    d = bronze.where(F.col("payload").isNotNull()).withColumn(
+        "c", F.from_json("payload", _with_corrupt(env), CORRUPT_OPTS)
     )
     img = F.when(F.col("c.op") == "d", F.col("c.before")).otherwise(F.col("c.after"))
+    reason = (
+        F.when(F.col("payload").contains(REPLACEMENT_CHAR), F.lit("invalid_encoding"))
+        .when(F.col("c").isNull() | F.col("c._corrupt_record").isNotNull(), F.lit("unparseable_json"))
+        .when(F.col("c.op").isNull(), F.lit("missing_op"))
+        .when(~F.col("c.op").isin(CDC_OPS), F.lit("unknown_op"))
+        .when(img.isNull(), F.lit("missing_row_image"))
+        .when(img.getField(key).isNull(), F.lit("missing_primary_key"))
+        .when(F.col("c.source.lsn").isNull(), F.lit("missing_lsn"))
+    )
+    d = d.withColumn("dlq_reason", reason)
+    dlq = d.where(F.col("dlq_reason").isNotNull()).select(
+        "payload",
+        "dlq_reason",
+        F.lit(table).alias("table_name"),
+        "kafka_topic",
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_ts",
+        "ingest_ts",
+    )
+    ok = d.where(F.col("dlq_reason").isNull())
     cols = []
     for name, kind in CDC_TABLES[table]["fields"]:
         v = img.getField(name)
@@ -208,16 +261,40 @@ def parse_cdc(bronze: DataFrame, table: str) -> DataFrame:
         elif kind.startswith("decimal"):
             v = v.cast(kind)
         cols.append(v.alias(name))
-    return d.select(
+    changes = ok.select(
         *cols,
         F.col("c.op").alias("_op"),
         (F.col("c.op") == "d").alias("_is_deleted"),
-        F.coalesce(F.col("c.source.lsn"), F.lit(0)).alias("_lsn"),
+        F.col("c.source.lsn").alias("_lsn"),
         (F.col("c.source.ts_ms") / 1000).cast("timestamp").alias("_source_ts"),
         "kafka_partition",
         "kafka_offset",
         F.current_timestamp().alias("_ingest_ts"),
     )
+    return changes, dlq
+
+
+def parse_cdc(bronze: DataFrame, table: str) -> DataFrame:
+    """Valid changes only (see split_cdc)."""
+    return split_cdc(bronze, table)[0]
+
+
+# ------------------------------------------------------------------ schema drift
+def schema_drift(payloads: DataFrame, expected: list[str], path: str = "$") -> DataFrame:
+    """Compare the JSON keys producers actually send with the fields this pipeline knows.
+    Returns (column, change) rows: 'added' (new upstream field we'd silently ignore) or 'missing'
+    (field we expect that stopped arriving). Run per batch; any row raises a schema-drift alert."""
+    obj = F.get_json_object("payload", path) if path != "$" else F.col("payload")
+    keys = (
+        payloads.where(F.col("payload").isNotNull())
+        .select(F.explode(F.json_object_keys(obj)).alias("column"))
+        .distinct()
+    )
+    exp = payloads.sparkSession.createDataFrame([(c,) for c in expected], "column string")
+    added = keys.join(exp, "column", "left_anti").withColumn("change", F.lit("added"))
+    seen_any = payloads.where(obj.isNotNull()).limit(1).count() > 0
+    missing = exp.join(keys, "column", "left_anti").withColumn("change", F.lit("missing"))
+    return added.unionByName(missing) if seen_any else added
 
 
 def latest_per_key(changes: DataFrame, key: str) -> DataFrame:

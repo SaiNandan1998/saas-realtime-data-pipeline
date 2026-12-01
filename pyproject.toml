@@ -13,7 +13,7 @@ dependencies = ["psycopg[binary]>=3.2", "confluent-kafka>=2.4"]
 
 [project.optional-dependencies]
 spark = ["pyspark==3.5.3"]
-dev = ["pyspark==3.5.3", "pytest>=8", "ruff>=0.5"]
+dev = ["pyspark==3.5.3", "pytest>=8", "ruff>=0.5", "pyyaml>=6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

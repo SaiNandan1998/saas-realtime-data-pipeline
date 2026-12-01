@@ -1,0 +1,19 @@
+# Local: the alert-receiver container. Production: swap the webhook for a Slack / PagerDuty receiver.
+apiVersion: 1
+contactPoints:
+- orgId: 1
+  name: pipeline-oncall
+  receivers:
+  - uid: pipeline-webhook
+    type: webhook
+    settings:
+      url: ${GRAFANA_ALERT_WEBHOOK_URL}
+      httpMethod: POST
+policies:
+- orgId: 1
+  receiver: pipeline-oncall
+  group_by:
+  - alertname
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 4h

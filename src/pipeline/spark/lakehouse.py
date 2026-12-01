@@ -21,6 +21,7 @@ PARTITIONS = {
     ("bronze", "cdc_raw"): ("days", "ingest_ts"),
     ("silver", "product_events"): ("days", "event_ts"),
     ("silver", "product_events_dlq"): ("days", "ingest_ts"),
+    ("silver", "cdc_dlq"): ("days", "ingest_ts"),
     ("gold", "account_usage_5min"): ("days", "window_start"),
 }
 
@@ -128,3 +129,32 @@ class Lakehouse:
             df.writeTo(self.name(layer, table)).overwrite(F.lit(True))
         else:
             df.localCheckpoint().write.mode("overwrite").parquet(self.name(layer, table))
+
+    def delete_where(self, layer: str, table: str, condition: str) -> int:
+        """Row-level delete (retention, right-to-be-forgotten). Returns the number of rows removed.
+        On Iceberg this is a delete file + new snapshot; the data is physically gone only after
+        expire_snapshots removes the older snapshots that still reference it."""
+        if not self.exists(layer, table):
+            return 0
+        n = self.read(layer, table).where(condition).count()
+        if n == 0:
+            return 0
+        if self.iceberg:
+            self.spark.sql(f"DELETE FROM {self.name(layer, table)} WHERE {condition}")
+        else:
+            kept = self.read(layer, table).where(f"NOT ({condition}) OR ({condition}) IS NULL").localCheckpoint()
+            kept.write.mode("overwrite").parquet(self.name(layer, table))
+        return n
+
+    def delete_keys(self, keys_df: DataFrame, layer: str, table: str, keys: list[str]) -> None:
+        """Delete the rows whose key appears in keys_df (e.g. usage windows that became empty)."""
+        if not self.exists(layer, table) or not keys_df.take(1):
+            return
+        if self.iceberg:
+            v = self._view(keys_df.select(*keys))
+            self.spark.sql(
+                f"MERGE INTO {self.name(layer, table)} t USING {v} s ON {self._on(keys)} WHEN MATCHED THEN DELETE"
+            )
+        else:
+            kept = self.read(layer, table).join(keys_df.select(*keys), keys, "left_anti").localCheckpoint()
+            kept.write.mode("overwrite").parquet(self.name(layer, table))

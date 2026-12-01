@@ -120,6 +120,8 @@ def run(spark, tmp_path_factory):
         CHECKPOINT_PATH=str(tmp / "ck"),
         WAREHOUSE_URL=WH,
         ALERTS_TOPIC="",
+        DLQ_TOPIC="",
+        CDC_DLQ_TOPIC="",
         USAGE_WINDOW="5 minutes",
     )
     cfg = Config()

@@ -7,6 +7,7 @@ import json
 
 from pyspark.sql.streaming import StreamingQueryListener
 
+from pipeline.ops.alerting import send_alert
 from pipeline.ops.warehouse import Warehouse
 
 
@@ -56,3 +57,13 @@ class ProgressToWarehouse(StreamingQueryListener):
 
     def onQueryTerminated(self, event):  # noqa: N802
         print(f"[stream] terminated id={event.id} exception={event.exception}")
+        if event.exception:  # a clean stop (deploy, availableNow run finishing) is not an incident
+            send_alert(
+                "Streaming query terminated with an error",
+                f"query id={event.id} run={event.runId}\n{str(event.exception)[:3000]}\n"
+                "The container restarts and resumes from the checkpoint; see ops.pipeline_incidents for the stage.",
+                severity="critical",
+                source="streaming",
+                wh=self.wh,
+                dedup_key=f"terminated:{event.id}",
+            )

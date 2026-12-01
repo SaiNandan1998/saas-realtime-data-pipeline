@@ -1,0 +1,234 @@
+# Alert rules on the warehouse ops tables. Each links to its RUNBOOK section.
+apiVersion: 1
+groups:
+- orgId: 1
+  name: pipeline-health
+  folder: Data Platform
+  interval: 10s
+  rules:
+  - uid: pipeline-incident
+    title: Pipeline stage failure
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: warehouse
+      model:
+        refId: A
+        editorMode: code
+        format: time_series
+        rawQuery: true
+        rawSql: SELECT now() AS time, count(*)::float AS value FROM ops.pipeline_incidents WHERE occurred_at > now() - interval '15 minutes'
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: reduce
+        expression: A
+        reducer: last
+        settings:
+          mode: dropNN
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: B
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: Error
+    for: 0s
+    labels:
+      severity: critical
+      team: data-platform
+    annotations:
+      summary: A micro-batch failed; ops.pipeline_incidents names the query, batch and stage.
+      runbook_url: https://github.com/SaiNandan1998/saas-realtime-data-pipeline/blob/main/RUNBOOK.md#1-a-stage-failed-pipeline-incident
+    isPaused: false
+  - uid: dq-failed
+    title: Data quality checks failing
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: warehouse
+      model:
+        refId: A
+        editorMode: code
+        format: time_series
+        rawQuery: true
+        rawSql: SELECT now() AS time, count(*) FILTER (WHERE NOT passed)::float AS value FROM ops.dq_results WHERE run_id = (SELECT run_id FROM ops.dq_results ORDER BY checked_at DESC LIMIT 1)
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: reduce
+        expression: A
+        reducer: last
+        settings:
+          mode: dropNN
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: B
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: Error
+    for: 0s
+    labels:
+      severity: critical
+      team: data-platform
+    annotations:
+      summary: The latest data-quality run has failing checks (totals, reconciliation, PII, volume).
+      runbook_url: https://github.com/SaiNandan1998/saas-realtime-data-pipeline/blob/main/RUNBOOK.md#2-data-quality-failed
+    isPaused: false
+  - uid: data-freshness
+    title: Data freshness over 15 minutes
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 900
+        to: 0
+      datasourceUid: warehouse
+      model:
+        refId: A
+        editorMode: code
+        format: time_series
+        rawQuery: true
+        rawSql: SELECT now() AS time, coalesce(extract(epoch FROM now() - max(last_event_ts)) / 60, 0)::float AS value FROM realtime.account_usage_5min
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: reduce
+        expression: A
+        reducer: last
+        settings:
+          mode: dropNN
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: B
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 15
+    noDataState: OK
+    execErrState: Error
+    for: 2m
+    labels:
+      severity: warning
+      team: data-platform
+    annotations:
+      summary: 'Newest event in the warehouse is older than 15 minutes: producer, Kafka, consumer or publish is stalled.'
+      runbook_url: https://github.com/SaiNandan1998/saas-realtime-data-pipeline/blob/main/RUNBOOK.md#3-data-is-stale
+    isPaused: false
+  - uid: dlq-rate
+    title: Dead-letter rate above 5%
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: warehouse
+      model:
+        refId: A
+        editorMode: code
+        format: time_series
+        rawQuery: true
+        rawSql: SELECT now() AS time, CASE WHEN sum(rows_in) >= 50 THEN 100.0 * sum(rows_dlq) / sum(rows_in) ELSE 0 END::float AS value FROM ops.batch_log WHERE query = 'events' AND logged_at > now() -
+          interval '10 minutes'
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: reduce
+        expression: A
+        reducer: last
+        settings:
+          mode: dropNN
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: B
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 5
+    noDataState: OK
+    execErrState: Error
+    for: 0s
+    labels:
+      severity: warning
+      team: data-platform
+    annotations:
+      summary: 'More than 5% of events are dead-lettered: likely a producer bug or an undeployed schema change.'
+      runbook_url: https://github.com/SaiNandan1998/saas-realtime-data-pipeline/blob/main/RUNBOOK.md#4-dlq-spike
+    isPaused: false
+  - uid: schema-drift
+    title: Upstream schema drift
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 3600
+        to: 0
+      datasourceUid: warehouse
+      model:
+        refId: A
+        editorMode: code
+        format: time_series
+        rawQuery: true
+        rawSql: SELECT now() AS time, count(*)::float AS value FROM ops.schema_drift WHERE last_seen > now() - interval '1 hour'
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: reduce
+        expression: A
+        reducer: last
+        settings:
+          mode: dropNN
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: B
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: Error
+    for: 0s
+    labels:
+      severity: warning
+      team: data-platform
+    annotations:
+      summary: A source sent a column the pipeline doesn't know (or stopped sending one).
+      runbook_url: https://github.com/SaiNandan1998/saas-realtime-data-pipeline/blob/main/RUNBOOK.md#5-schema-drift
+    isPaused: false

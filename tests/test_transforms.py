@@ -52,7 +52,7 @@ def test_parse_routes_bad_records_to_dlq_with_reason(spark):
         "invalid_event_ts",
         "missing_account_id",
         "unknown_event_type",
-        "unparseable_or_missing_event_id",
+        "unparseable_json",
         "unsupported_schema_version",
     ]
 

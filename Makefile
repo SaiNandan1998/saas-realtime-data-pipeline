@@ -10,7 +10,7 @@ lint:
 	ruff check . && ruff format --check .
 
 up:                 ## infrastructure + streaming app
-	docker compose up -d --build postgres redpanda topics connect spark grafana
+	docker compose up -d --build postgres redpanda-0 redpanda-1 redpanda-2 topics connect spark grafana alert-receiver
 	./scripts/register_connector.sh
 
 demo:               ## generate OLTP changes and product events

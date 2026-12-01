@@ -1,0 +1,114 @@
+# Data classification as code. Every column in the warehouse and in the main lake tables is listed
+# here; tests/test_governance.py fails CI if a new column is added without a classification, or if a
+# direct identifier (pii) ever lands in the warehouse.
+#
+# Levels (least to most sensitive):
+#   public        safe to publish
+#   internal      business data, any employee
+#   confidential  revenue, contracts, operational detail; need-to-know roles
+#   pseudonymous  keyed hash of a personal identifier; re-identifiable only with the key (secrets manager)
+#   pii           direct personal identifier (name, email, phone, raw user id)
+#   restricted    raw payloads that may contain pii; data-platform only, retention-limited, erasable
+#
+# Owners and retention are what an auditor asks for first.
+
+levels: [public, internal, confidential, pseudonymous, pii, restricted]
+
+warehouse:  # Postgres (Neon): read by analysts, dashboards and the AI assistant (ai_readonly role)
+  realtime.account_usage_5min:
+    owner: data-platform
+    retention: 400 days
+    columns: {account_id: internal, window_start: internal, window_end: internal, events: internal,
+              active_users: internal, api_calls: internal, logins: internal, exports: internal,
+              last_event_ts: internal, computed_at: internal}
+  realtime.accounts_current:
+    owner: data-platform
+    retention: life of account
+    columns: {account_id: internal, account_name: internal, segment: internal, region: internal,
+              created_at: internal, _op: internal, _is_deleted: internal, _lsn: internal, _source_ts: internal}
+  realtime.subscriptions_current:
+    owner: data-platform
+    retention: life of account
+    columns: {subscription_id: internal, account_id: internal, plan_name: internal, seats: internal,
+              mrr: confidential, status: internal, started_at: internal, updated_at: internal, _op: internal,
+              _is_deleted: internal, _lsn: internal, _source_ts: internal}
+  realtime.invoices_current:
+    owner: finance-data
+    retention: 7 years (financial records)
+    columns: {invoice_id: internal, account_id: internal, amount: confidential, status: internal,
+              issued_at: internal, paid_at: internal, updated_at: internal, _op: internal, _is_deleted: internal,
+              _lsn: internal, _source_ts: internal}
+  realtime.support_tickets_current:
+    owner: support-ops
+    retention: 3 years
+    columns: {ticket_id: internal, account_id: internal, priority: internal, status: internal,
+              created_at: internal, first_response_at: internal, resolved_at: internal, updated_at: internal,
+              _op: internal, _is_deleted: internal, _lsn: internal, _source_ts: internal}
+  realtime.sla_breaches:
+    owner: support-ops
+    retention: 3 years
+    columns: {ticket_id: internal, account_id: internal, plan_name: internal, priority: internal,
+              created_at: internal, first_response_at: internal, response_minutes: internal,
+              target_minutes: internal, minutes_over: internal, detected_at: internal}
+  ops.batch_log:
+    owner: data-platform
+    retention: 90 days
+    columns: {query: internal, batch_id: internal, rows_in: internal, rows_valid: internal, rows_dlq: internal,
+              rows_new: internal, duration_ms: internal, logged_at: internal}
+  ops.stream_progress:
+    owner: data-platform
+    retention: 30 days
+    columns: {query: internal, run_id: internal, batch_id: internal, num_input_rows: internal,
+              input_rows_per_sec: internal, processed_rows_per_sec: internal, trigger_ms: internal,
+              watermark: internal, event_ts: internal}
+  ops.dq_results:
+    owner: data-platform
+    retention: 1 year
+    columns: {run_id: internal, check_name: internal, passed: internal, observed: internal, expected: internal,
+              checked_at: internal}
+  ops.dlq_records:  # index only: the raw payload stays in the restricted lake table
+    owner: data-platform
+    retention: 30 days
+    columns: {kafka_topic: internal, kafka_partition: internal, kafka_offset: internal, source: internal,
+              table_name: internal, dlq_reason: internal, ingest_ts: internal, status: internal,
+              recovered_at: internal}
+  ops.pipeline_incidents:  # error text can echo record values, so need-to-know
+    owner: data-platform
+    retention: 1 year
+    columns: {incident_id: internal, query: internal, batch_id: internal, stage: internal, error_class: internal,
+              error_message: confidential, traceback: confidential, occurred_at: internal}
+  ops.alerts:
+    owner: data-platform
+    retention: 1 year
+    columns: {alert_id: internal, dedup_key: internal, severity: internal, source: internal, title: internal,
+              details: confidential, suppressed: internal, created_at: internal}
+  ops.schema_drift:
+    owner: data-platform
+    retention: 1 year
+    columns: {table_name: internal, column_name: internal, change: internal, first_seen: internal, last_seen: internal}
+  ops.erasure_log:  # audit trail for privacy requests: hash only, never the raw id
+    owner: privacy-office
+    retention: 6 years (proof of erasure)
+    columns: {request_id: internal, user_hash: pseudonymous, rows_bronze: internal, rows_silver: internal,
+              rows_dlq: internal, windows_recomputed: internal, windows_removed: internal, completed_at: internal}
+
+lake:  # Iceberg tables; access via IAM roles on the storage + catalog
+  bronze.product_events_raw:
+    owner: data-platform
+    retention: 30 days (BRONZE_RETENTION_DAYS), erasable via forget_user
+    columns: {kafka_key: internal, payload: restricted, kafka_topic: internal, kafka_partition: internal,
+              kafka_offset: internal, kafka_ts: internal, ingest_ts: internal}
+  silver.product_events:
+    owner: data-platform
+    retention: 400 days, erasable via forget_user
+    columns: {event_id: internal, account_id: internal, user_hash: pseudonymous, event_type: internal,
+              feature: internal, event_ts: internal, properties: internal, kafka_partition: internal,
+              kafka_offset: internal, kafka_ts: internal, ingest_ts: internal}
+  silver.product_events_dlq:
+    owner: data-platform
+    retention: 30 days (DLQ_RETENTION_DAYS), erasable via forget_user
+    columns: {payload: restricted, dlq_reason: internal, kafka_topic: internal, kafka_partition: internal,
+              kafka_offset: internal, kafka_ts: internal, ingest_ts: internal}
+
+# The AI assistant's dbt marts (other repo) follow the same rule: marts.dim_accounts.admin_email and
+# admin_phone are pii; the ai_readonly role has column-level SELECT that excludes them.

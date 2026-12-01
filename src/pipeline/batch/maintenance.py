@@ -1,12 +1,17 @@
-"""Iceberg table maintenance (scheduled by Airflow): compact small files written by micro-batches,
-expire old snapshots and rewrite manifests. Streaming writes create many small files; this keeps
-reads fast and storage bounded."""
+"""Lakehouse maintenance (scheduled hourly by Airflow).
+
+* Retention: bronze keeps raw data for BRONZE_RETENTION_DAYS (the replay window) and the DLQ for
+  DLQ_RETENTION_DAYS. Raw payloads can contain personal data, so they are not kept forever.
+  Trade-off: you can only replay / backfill as far back as bronze retention.
+* Iceberg: compact the small files written by micro-batches, expire old snapshots (which is also
+  what physically deletes rows removed by retention or erasure) and rewrite manifests."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
 from pipeline.config import Config
+from pipeline.spark.lakehouse import Lakehouse
 from pipeline.spark.session import build_session
 
 TABLES = [
@@ -14,6 +19,7 @@ TABLES = [
     "bronze.cdc_raw",
     "silver.product_events",
     "silver.product_events_dlq",
+    "silver.cdc_dlq",
     "gold.account_usage_5min",
     "gold.event_rate_1min",
     "silver.support_tickets_current",
@@ -24,12 +30,29 @@ TABLES = [
 ]
 
 
+RETENTION = [  # (layer, table, setting)
+    ("bronze", "product_events_raw", "bronze_retention_days"),
+    ("bronze", "cdc_raw", "bronze_retention_days"),
+    ("silver", "product_events_dlq", "dlq_retention_days"),
+    ("silver", "cdc_dlq", "dlq_retention_days"),
+]
+
+
+def apply_retention(lake: Lakehouse, cfg: Config, now: datetime | None = None) -> dict:
+    now = now or datetime.now(UTC)
+    out = {}
+    for layer, table, setting in RETENTION:
+        cutoff = (now - timedelta(days=getattr(cfg, setting))).strftime("%Y-%m-%d %H:%M:%S")
+        out[f"{layer}.{table}"] = lake.delete_where(layer, table, f"ingest_ts < TIMESTAMP '{cutoff}'")
+    return out
+
+
 def main() -> None:
     cfg = Config()
-    if cfg.table_format != "iceberg":
-        print("maintenance only applies to Iceberg tables")
-        return
     spark = build_session("maintenance", cfg, kafka=False)
+    print(f"[maintenance] retention: {apply_retention(Lakehouse(spark, cfg), cfg)}")
+    if cfg.table_format != "iceberg":
+        return
     c = cfg.catalog
     # procedure arguments must be literals, so the cutoff is computed here
     cutoff = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
