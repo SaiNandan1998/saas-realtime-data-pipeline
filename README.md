@@ -3,6 +3,7 @@
 [![CI](https://github.com/SaiNandan1998/saas-realtime-data-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/SaiNandan1998/saas-realtime-data-pipeline/actions/workflows/ci.yml)
 ![Spark](https://img.shields.io/badge/Spark-Structured%20Streaming%203.5-E25A1C) ![Kafka](https://img.shields.io/badge/Kafka-Redpanda-black) ![Debezium](https://img.shields.io/badge/CDC-Debezium-91D443) ![Iceberg](https://img.shields.io/badge/Lakehouse-Apache%20Iceberg-4B8BBE) ![Airflow](https://img.shields.io/badge/Airflow-2.10-017CEE)
 
+**Built by Sai Nandan Ponakala** · [Portfolio](https://sainandan1998.github.io/?ref=github-pipeline) · [LinkedIn](https://www.linkedin.com/in/lakshmisainandan-ponakala/)
 A production-style streaming pipeline for a fictional B2B SaaS company. It captures **every change in the operational Postgres database (CDC)** and a **high-volume product-usage event stream**. Both are processed with **Spark Structured Streaming** into an **Apache Iceberg** lakehouse (bronze → silver → gold) and published to a **Postgres warehouse**, with exactly-once results, late-data handling, a dead-letter queue with redrive, replay, data-quality reconciliation, a replicated 3-broker Kafka cluster, stage-level incident alerting and PII governance. A [runbook](RUNBOOK.md) covers detection, recovery and RCA for each failure.
 
 It's the data-engineering half of a two-repo platform (below): the **Publish to Neon** workflow lands the live tables in the same warehouse the [AI assistant](https://nandan-data-ai-assistant.streamlit.app) queries.
